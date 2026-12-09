@@ -54,8 +54,7 @@ npm run build
 | 流量测定 | `flow` | 流量测定 | 断面编号、流速读数、过流面积 |
 | 浮游生物 | `plankton` | 浮游生物 | 采样编号、优势种群、密度计数 |
 | 底泥记录 | `sediment` | 底泥记录 | 断面编号、泥层厚度、有机质值 |
-| 超标报警 | `alert` | 超标报警 | 监测项目、超标倍数、通知对象 |
-| 样品流转 | `transfer` | 样品流转 | 样品编号、接收单位、送样日期 |
+| 超标报警 | `alert` | 超标报警 | 监测项目、超标倍数、通知对象 || 样品流转 | `transfer` | 样品流转 | 样品编号、接收单位、送样日期 |
 | 标样核查 | `calibration` | 标样核查 | 标样编号、标样浓度、核查结果 |
 | 监测月报 | `monthly` | 监测月报 | 统计月份、流域名称、达标率 |
 | 班次交班 | `handover` | 班次交班 | 交班人员、接班人员、待办事项 |
@@ -70,3 +69,8 @@ npm run build
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
 - 想回到初始数据：清掉浏览器里 `enviro-monitor-desk:entries` 这一项，或调用 `resetModule(模块)`。
+- 气体分析超标触发的报警支持按实际超标指标逐项登记处置：处置结果回写到报警详情，
+  关联的交班待办随之更新；同一指标重复提交只确认一次，全部指标恢复后气体异常才算办结
+  （见 `frontend/src/domain/alert.ts` 与 `frontend/src/__tests__/air-disposal.test.ts`）。
+- 路由是 `frontend/src/router/index.ts` 里的轻量实现（History API），跨模块副作用按需动态加载，
+  气体分析页首屏脚本网络传输控制在 48 KB 以内。

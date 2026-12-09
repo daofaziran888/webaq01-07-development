@@ -1,7 +1,6 @@
 import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
-import { domainFor } from '@/domain'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -12,6 +11,12 @@ export function moduleMeta(key: string): ModuleMeta {
     throw new Error(`没有登记名为 ${key} 的业务模块`)
   }
   return meta
+}
+
+// 必填校验：各模块前三个字段为必填，与 domain/<模块>.ts 的 REQUIRED_FIELDS 一致；
+// 动作流转目标同样取自 modules.ts 的 actionTargets，避免首屏加载全部领域模块。
+function missingRequiredFields(meta: ModuleMeta, values: Record<string, string>): string[] {
+  return meta.fields.slice(0, 3).filter((field) => !values[field]?.trim())
 }
 
 export function filterRows(rows: EntryRow[], filters: Record<string, string>): EntryRow[] {
@@ -31,7 +36,7 @@ export function listEntries(key: string, filters: Record<string, string> = {}): 
 
 export function createEntry(key: string, values: Record<string, string>): ActionResult {
   const meta = moduleMeta(key)
-  const missing = domainFor(key).validate(values)
+  const missing = missingRequiredFields(meta, values)
   if (missing.length) {
     return { ok: false, message: `缺少必填字段：${missing.join('、')}` }
   }
@@ -50,7 +55,7 @@ export function createEntry(key: string, values: Record<string, string>): Action
 
 export function runAction(key: string, id: number, action: string): ActionResult {
   const meta = moduleMeta(key)
-  const target = domainFor(key).actionTarget(action)
+  const target = meta.actionTargets[action]
   if (!target) {
     return { ok: false, message: `${meta.entity}没有登记「${action}」这个动作` }
   }

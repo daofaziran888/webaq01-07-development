@@ -90,6 +90,24 @@
             >
               {{ action }}
             </button>
+            <template v-if="moduleKey === 'alert'">
+              <button
+                v-for="item in pendingDisposalItems(row)"
+                :key="`dispose-${row.id}-${item.key}`"
+                class="link"
+                type="button"
+                :data-testid="`dispose-${row.id}-${item.label}`"
+                @click="openDisposal(row, item)"
+              >
+                登记{{ item.label }}处置
+              </button>
+              <span
+                v-for="item in recoveredDisposalItems(row)"
+                :key="`disposed-${row.id}-${item.key}`"
+                class="disposal-done"
+                :data-testid="`disposed-${row.id}-${item.label}`"
+              >{{ item.label }}已恢复</span>
+            </template>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -116,6 +134,29 @@
       </form>
     </div>
 
+    <div v-if="showDisposal" class="modal-backdrop" data-testid="disposal-modal">
+      <form class="modal" @submit.prevent="submitDisposal">
+        <h3>登记{{ disposalIndicator?.label }}处置</h3>
+        <p class="page-desc">
+          报警登记编号：{{ disposalRow?.['登记编号'] || '—' }}（{{ disposalRow?.['监测项目'] || '—' }}）
+        </p>
+        <label class="create-field">
+          <span>处置班组</span>
+          <input v-model="disposalValues['处置班组']" data-testid="disposal-处置班组" placeholder="负责检修的班组" />
+        </label>
+        <label class="create-field">
+          <span>处置结果</span>
+          <input v-model="disposalValues['处置结果']" data-testid="disposal-处置结果" required placeholder="恢复情况说明" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showDisposal = false">取消</button>
+          <button class="btn primary" data-testid="submit-disposal" type="submit" :disabled="disposing">
+            {{ disposing ? '提交中…' : '确认登记' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="sideEffectNote" class="side-effect-note">{{ sideEffectNote }}</span>
@@ -137,22 +178,15 @@ import {
 import type { EntryRow } from '@/data/types'
 import { allRows } from '@/data/local-store'
 
-// 跨模块消费者
-import { getWaterRecordsForStation, getAirRecordsForStation, getNoiseRecordsForStation, getPatrolPathsForStation, getAlertSummaryForStation, getDevicesForStation } from '@/domain/station'
-import { submitWaterWithAlertCheck } from '@/domain/water'
-import { checkNoiseAndAlert } from '@/domain/noise'
-import { checkAirAndAlert } from '@/domain/air'
-import { createAuditForLabReport } from '@/domain/lab'
-import { checkCalibrationAndAlert, updateDeviceOnCalibration } from '@/domain/calibration'
-import { sectionMonitoringSnapshot } from '@/domain/flow'
-import { buildSampleTrace, suggestCalibrationForSample } from '@/domain/transfer'
-import { createHandoverTodoForOverdueDevice } from '@/domain/device'
-import { createHandoverOnAlertConfirm } from '@/domain/alert'
-import { createAuditOnMonthlyConfirm } from '@/domain/monthly'
-import { handoverSummaryForPerson, generateHandoverPatrolReminder } from '@/domain/handover'
-import { rejectAuditAndRevert } from '@/domain/audit'
-import { planktonEcologicalIndicator } from '@/domain/plankton'
-import { sedimentFlowJointTrend } from '@/domain/sediment'
+// 气体报警逐项处置：报警页渲染时就要用到，保持静态引入；
+// 其余跨模块副作用按需动态加载，避免首屏脚本带上全部领域模块。
+import {
+  airDisposalState,
+  createHandoverOnAlertConfirm,
+  isGasAlert,
+  registerAirIndicatorDisposal,
+  type AirIndicatorDisposal,
+} from '@/domain/alert'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -167,6 +201,59 @@ const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
 const showCrossPanel = ref(false)
 
+// 气体报警逐项处置
+const showDisposal = ref(false)
+const disposing = ref(false)
+const disposalRow = ref<EntryRow | null>(null)
+const disposalIndicator = ref<AirIndicatorDisposal | null>(null)
+const disposalValues = ref<Record<string, string>>({ 处置班组: '', 处置结果: '' })
+
+function disposalItemsFor(row: EntryRow): AirIndicatorDisposal[] {
+  if (props.moduleKey !== 'alert' || !isGasAlert(row)) return []
+  return airDisposalState(row).filter((item) => item.exceeded)
+}
+
+function pendingDisposalItems(row: EntryRow): AirIndicatorDisposal[] {
+  return disposalItemsFor(row).filter((item) => !item.recovered)
+}
+
+function recoveredDisposalItems(row: EntryRow): AirIndicatorDisposal[] {
+  return disposalItemsFor(row).filter((item) => item.recovered)
+}
+
+function openDisposal(row: EntryRow, item: AirIndicatorDisposal) {
+  disposalRow.value = row
+  disposalIndicator.value = item
+  disposalValues.value = { 处置班组: '', 处置结果: '' }
+  errorMessage.value = ''
+  showDisposal.value = true
+}
+
+async function submitDisposal() {
+  const row = disposalRow.value
+  const item = disposalIndicator.value
+  if (!row || !item) return
+  disposing.value = true
+  errorMessage.value = ''
+  sideEffectNote.value = ''
+  try {
+    const result = registerAirIndicatorDisposal(
+      Number(row.id),
+      item.key,
+      disposalValues.value['处置结果'] ?? '',
+      disposalValues.value['处置班组'] ?? '',
+    )
+    if (!result.ok) throw new Error(result.message)
+    showDisposal.value = false
+    sideEffectNote.value = result.message
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '处置登记失败'
+  } finally {
+    disposing.value = false
+  }
+}
+
 // 跨模块关联
 const hasCrossModules = computed(() => {
   return ['station', 'patrol', 'flow', 'transfer', 'handover'].includes(props.moduleKey)
@@ -174,7 +261,7 @@ const hasCrossModules = computed(() => {
 
 const crossModules = ref<Array<{ moduleKey: string; label: string; columns: string[]; rows: EntryRow[] }>>([])
 
-function buildCrossPanelData() {
+async function buildCrossPanelData() {
   crossModules.value = []
   const data = allRows()
 
@@ -183,6 +270,14 @@ function buildCrossPanelData() {
     const confirmedStation = rows.value.find((r) => r.status === '已确认')
     if (confirmedStation) {
       const code = String(confirmedStation['站点编号'] || '')
+      const {
+        getWaterRecordsForStation,
+        getAirRecordsForStation,
+        getNoiseRecordsForStation,
+        getPatrolPathsForStation,
+        getAlertSummaryForStation,
+        getDevicesForStation,
+      } = await import('@/domain/station')
       crossModules.value = [
         {
           moduleKey: 'water',
@@ -246,7 +341,8 @@ function buildCrossPanelData() {
     const confirmedFlow = rows.value.find((r) => r.status === '已确认')
     if (confirmedFlow) {
       const section = String(confirmedFlow['断面编号'] || '')
-      const snap = sectionMonitoringSnapshot(section)
+      const { sectionMonitoringSnapshot } = await import('@/domain/flow')
+      sectionMonitoringSnapshot(section)
       crossModules.value = [
         {
           moduleKey: 'summary',
@@ -260,6 +356,7 @@ function buildCrossPanelData() {
     const confirmedTransfer = rows.value.find((r) => r.status === '已确认')
     if (confirmedTransfer) {
       const sampleCode = String(confirmedTransfer['样品编号'] || '')
+      const { buildSampleTrace } = await import('@/domain/transfer')
       const trace = buildSampleTrace(sampleCode)
       crossModules.value = [
         {
@@ -274,6 +371,7 @@ function buildCrossPanelData() {
     const handover = rows.value[rows.value.length - 1]
     if (handover) {
       const person = String(handover['交班人员'] || '')
+      const { handoverSummaryForPerson } = await import('@/domain/handover')
       const summary = handoverSummaryForPerson(person)
       crossModules.value = [
         {
@@ -345,39 +443,43 @@ async function runActionWithSideEffect(action: string, row: EntryRow) {
     if (!result.ok) throw new Error(result.message)
 
     // 执行跨模块副作用
-    const note = applyCrossModuleSideEffect(action, row)
+    const note = await applyCrossModuleSideEffect(action, row)
     if (note) sideEffectNote.value = note
 
     await reload()
-    if (showCrossPanel.value) buildCrossPanelData()
+    if (showCrossPanel.value) await buildCrossPanelData()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
 }
 
-function applyCrossModuleSideEffect(action: string, row: EntryRow): string {
+async function applyCrossModuleSideEffect(action: string, row: EntryRow): Promise<string> {
   const notes: string[] = []
 
   // 水质记录提交确认 → 触发超标报警检查
   if (props.moduleKey === 'water' && action === '提交确认') {
+    const { submitWaterWithAlertCheck } = await import('@/domain/water')
     const { alert } = submitWaterWithAlertCheck(row)
     if (alert) notes.push(`自动生成超标报警 #${alert.id}`)
   }
 
   // 噪声监测提交确认 → 触发噪声报警
   if (props.moduleKey === 'noise' && action === '提交确认') {
+    const { checkNoiseAndAlert } = await import('@/domain/noise')
     const alert = checkNoiseAndAlert(row)
     if (alert) notes.push(`噪声超标，已生成报警 #${alert.id}`)
   }
 
   // 气体分析提交确认 → 触发空气质控报警
   if (props.moduleKey === 'air' && action === '提交确认') {
+    const { checkAirAndAlert } = await import('@/domain/air')
     const alert = checkAirAndAlert(row)
     if (alert) notes.push(`气体超标，已生成报警 #${alert.id}`)
   }
 
   // 标样核查完成 → 核查结果异常报警 + 设备状态更新
   if (props.moduleKey === 'calibration' && action === '完成核查') {
+    const { checkCalibrationAndAlert, updateDeviceOnCalibration } = await import('@/domain/calibration')
     const alert = checkCalibrationAndAlert(row)
     if (alert) notes.push(`核查异常，已生成报警 #${alert.id}`)
     const { message } = updateDeviceOnCalibration(row)
@@ -386,12 +488,14 @@ function applyCrossModuleSideEffect(action: string, row: EntryRow): string {
 
   // 分析报告生成 → 触发审核
   if (props.moduleKey === 'lab' && action === '生成报告') {
+    const { createAuditForLabReport } = await import('@/domain/lab')
     const audit = createAuditForLabReport(row)
     if (audit) notes.push(`已生成审核任务 #${audit.id}`)
   }
 
   // 监测月报提交 → 触发审核
   if (props.moduleKey === 'monthly' && action === '提交月报') {
+    const { createAuditOnMonthlyConfirm } = await import('@/domain/monthly')
     const audit = createAuditOnMonthlyConfirm(row)
     if (audit) notes.push(`已生成审核任务 #${audit.id}`)
   }
@@ -404,6 +508,7 @@ function applyCrossModuleSideEffect(action: string, row: EntryRow): string {
 
   // 样品流转确认 → 生成标样核查建议
   if (props.moduleKey === 'transfer' && action === '提交确认') {
+    const { suggestCalibrationForSample } = await import('@/domain/transfer')
     const sampleCode = String(row['样品编号'] || '')
     const cal = suggestCalibrationForSample(sampleCode)
     if (cal) notes.push(`建议标样核查 #${cal.id}`)
@@ -411,6 +516,7 @@ function applyCrossModuleSideEffect(action: string, row: EntryRow): string {
 
   // 设备确认 → 检测过期生成交班
   if (props.moduleKey === 'device' && action === '提交确认') {
+    const { createHandoverTodoForOverdueDevice } = await import('@/domain/device')
     createHandoverTodoForOverdueDevice(row)
     const overdue = new Date(String(row['下次维护'] || '')).getTime() < Date.now()
     if (overdue) notes.push(`设备已过期，自动生成交班待办`)
@@ -418,12 +524,14 @@ function applyCrossModuleSideEffect(action: string, row: EntryRow): string {
 
   // 审核不通过 → 撤回关联记录
   if (props.moduleKey === 'audit' && action === '提交审核') {
+    const { rejectAuditAndRevert } = await import('@/domain/audit')
     const { revertCount } = rejectAuditAndRevert(row)
     if (revertCount > 0) notes.push(`审核不通过，已撤回 ${revertCount} 条关联记录`)
   }
 
   // 班次交班确认 → 生成巡检提醒
   if (props.moduleKey === 'handover' && action === '确认交班') {
+    const { generateHandoverPatrolReminder } = await import('@/domain/handover')
     const { message } = generateHandoverPatrolReminder(row)
     notes.push(message)
   }
@@ -440,14 +548,14 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
-    if (showCrossPanel.value) buildCrossPanelData()
+    if (showCrossPanel.value) await buildCrossPanelData()
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }
 }
 
 watch(showCrossPanel, (val) => {
-  if (val) buildCrossPanelData()
+  if (val) void buildCrossPanelData()
 })
 
 onMounted(reload)

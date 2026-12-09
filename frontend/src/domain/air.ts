@@ -37,6 +37,14 @@ export function domainSnapshot(rows: EntryRow[]) {
 export const SO2_THRESHOLD = 0.5  // mg/m³
 export const NOX_THRESHOLD = 0.25 // mg/m³
 
+// 气体指标元数据：报警文本、逐项处置都按这套定义核对
+export type AirIndicatorKey = 'so2' | 'nox'
+export const AIR_INDICATORS: Record<AirIndicatorKey, { label: string; field: string; tag: string; threshold: number }> = {
+  so2: { label: '二氧化硫', field: '二氧化硫', tag: 'SO2', threshold: SO2_THRESHOLD },
+  nox: { label: '氮氧化物', field: '氮氧化物', tag: 'NOx', threshold: NOX_THRESHOLD },
+}
+export const AIR_INDICATOR_KEYS: AirIndicatorKey[] = ['so2', 'nox']
+
 /** 检查气体分析是否超标 */
 export function isAirExceeding(row: EntryRow): { so2: boolean; nox: boolean; overall: boolean } {
   const so2 = parseFloat(String(row['二氧化硫'] || '0'))
@@ -55,6 +63,9 @@ export function checkAirAndAlert(airRow: EntryRow): EntryRow | null {
   const parts: string[] = []
   if (exceeding.so2) parts.push(`SO2超标(${airRow['二氧化硫']})`)
   if (exceeding.nox) parts.push(`NOx超标(${airRow['氮氧化物']})`)
+  const exceededLabels = AIR_INDICATOR_KEYS.filter((key) => exceeding[key]).map(
+    (key) => AIR_INDICATORS[key].label,
+  )
   const alert: EntryRow = {
     id,
     status: '草稿',
@@ -66,7 +77,9 @@ export function checkAirAndAlert(airRow: EntryRow): EntryRow | null {
     登记编号: `ALRT-${String(id).padStart(4, '0')}`,
     负责人: String(airRow['负责人'] || '系统'),
     生效版本: `v1.${id}`,
-    附注: `由气体分析#${airRow.id}自动触发`,
+    // 逐项处置依据：实际超标的指标清单，处置结果逐项回写到这条报警上
+    超标指标: exceededLabels.join('、'),
+    附注: `由气体分析#${airRow.id}自动触发，来源登记号：${airRow['登记编号'] || '未填'}`,
   }
   saveRows('alert', [...alertRows, alert])
   return alert
